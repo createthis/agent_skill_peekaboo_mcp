@@ -64,21 +64,33 @@ Rules that make it fast:
 
 Decision rule: *can I read the answer from the accessibility tree?* If yes → `inspect_ui`. If you genuinely need to look at pixels → `see` (also returns element IDs) or `image` (pixels only). If capture is timing out: fall back to `inspect_ui` for content, and try `image`/`see` with `capture_engine: "classic"` (Core Graphics instead of ScreenCaptureKit) before concluding capture is dead.
 
+**Capture is scoped to the target's windows.** Passing `app_target: <App>` shows *that app* — a modal or file panel owned by another process is invisible, and you will see a clean, dialog-free screen and conclude no dialog is open. When something refuses to respond, take one **untargeted full-screen `image`** before believing the screen is empty.
+
+**A busy app times out everything.** While the target is compiling, importing, or showing a "Hold on…" progress sheet, every capture and AX traversal against it fails with `Operation timed out` / `accessibilityIncomplete`. This is not a broken bridge and not a wrong selector — check the app's own log over ssh (tail it, watch its mtime) and wait for it to go quiet instead of retrying GUI calls. Related trap: a progress window can keep **one stable window id** while its title mutates ("Hold on…" → "Compiling Scripts"), so a stale inventory row is not evidence of a fresh actionable dialog.
+
 ### 2. "Not an accepted outcome" does not mean "not typed"
 
-`type` and `press` return an error-shaped outcome when Peekaboo cannot *confirm* the effect — most commonly a text field whose AX value is a truncated, read-only preview (Terminal's shell text area is exactly this). **The input was dispatched. Re-observe; re-type only if observation shows the input is missing.** Blind re-typing is the classic double-input failure mode.
+`type`, `press`, and `click` return an error-shaped outcome when Peekaboo cannot *confirm* the effect — most commonly a text field whose AX value is a truncated, read-only preview (Terminal's shell text area is exactly this), or a mutation aimed at a window in another process (a file panel — see [references/file-dialogs.md](references/file-dialogs.md)). **The input was dispatched. Re-observe; retry only if observation shows the input is missing.** Blind re-typing is the classic double-input failure mode.
 
-### 3. Probe effects without pixels
+> Click did not return a confirmed outcome. / Press sequence stopped after 0 completed press(es). / Typing did not return an accepted outcome.
+
+All three are routinely **successes** in disguise. Verified case: a `press` reporting "stopped after 0 completed presses" loaded a Unity scene, and an `escape` reporting the same closed a modal panel. One cheap observation beats three retries.
+
+### 3. `inspect_ui` reads elements; only `see` authorizes a click
+
+A snapshot from `inspect_ui` is **not mutation authority** — clicking with one fails with *"Exact-window snapshot has no capture-time process-generation receipt. Run see again."* Combined with a panel that will not capture, this can deadlock. Don't try to win that fight: prefer a **menu click** (which needs no snapshot and succeeds when panel interaction is broken), or a **coordinate click** whose centre you derive from AX element bounds in `global_display_points` (a button reported at `983,539 size 74x22` → click `1020,550`; never eyeball image-pixel offsets off the screenshot, they differ on Retina).
+
+### 4. Probe effects without pixels
 
 - `inspect_ui` reports selection/caret state in text fields: `Text selection <elem>: UTF-16 location L, length N`. Record `L` before typing; if it advanced by roughly the typed characters plus what the app echoed, the input landed exactly once.
 - `select_text` is a substring probe: "found" / "not found" / "ambiguous" — enough to confirm a command emitted a particular string, or that an error string did not.
 - `verify_state` turns "wait until X is true" into a poll with stable-sample count and a hard timeout — the right tool when something genuinely takes seconds (builds, downloads), not for confirming keystrokes.
 
-### 4. Trim observation payloads
+### 5. Trim observation payloads
 
 A busy window (many tabs, big menus) can expose hundreds of elements, and every observation carries the full table into your context. When you only need one control or the caret, cap the tree with `max_depth` / `max_elements` / `max_children`. The snapshot ID and selection line come back regardless.
 
-### 5. Preflight once, not every call
+### 6. Preflight once, not every call
 
 `permissions` (Screen Recording, Accessibility, Event Synthesizing) is a one-line check — run it once at the start of a session that will capture or type input. If capture fails but AX works, suspect the capture path (stale capture state, ScreenCaptureKit under load), not permissions. The `window list` row for the target (`observation_capability`: `combined_eligible` / `pixels_only` / `unknown`) is a fast hint about which route a window supports; `unknown` means the inventory itself is stale — refresh it, don't guess.
 
